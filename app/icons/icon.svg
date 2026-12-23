@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The overlay itself: a list of people with the one who's talking lit. -->
+  <rect x="32" y="32" width="960" height="960" rx="120" fill="#232428"/>
+  <g fill="#8d8f96"><circle cx="270" cy="512" r="86"/><rect x="410" y="466" width="300" height="92"/><circle cx="270" cy="762" r="86"/><rect x="410" y="716" width="360" height="92"/></g>
+  <g fill="#b98aff"><circle cx="270" cy="262" r="86"/><rect x="410" y="216" width="420" height="92"/></g>
+</svg>

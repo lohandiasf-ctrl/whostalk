@@ -1,0 +1,423 @@
+/*
+ * Whostalk overlay. Transparent page for an OBS browser source.
+ * Themes: .theme-pixel-cafe (pixel art), .theme-clean,
+ * .theme-neon, .theme-comic and .theme-glass. System fonts only; animations touch transform/opacity only.
+ * Preset values arrive as CSS variables on #stage (see overlay.js applyPreset).
+ * Optional theme colours (empty in the preset = theme default) arrive as --c-frame, --c-box, --c-name,
+ * --c-name-bg, --c-name-border and --c-accent; every theme reads them as var(--c-x, <its own default>).
+ */
+:root {
+  --k-night-2: #24223f;
+  --k-ink: #100f1c;
+  --k-cream: #f3e9d2;
+  --k-muted: #c9bfae;
+  --k-lamp: #ffcf8b;
+  --k-live: #ff5a6e;
+  --k-font: "Segoe UI", "Segoe UI Variable", Arial, sans-serif;
+  --k-font-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+}
+
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+
+#stage {
+  --size: 160px; --gap: 24px; --pad: 24px; --cols: 4;
+  --talk: #6fc2b0; --idle-dim: 0.65; --mute-dim: 0.45; --name-size: 22px;
+  --fade: 180ms; --a: 1; --spd: 1; --glow: 1; --rw: 1;
+  --idle-op: 1; --idle-sat: 1; --act-b: 1; --act-s: 1;
+  --frame-w: 6px; --radius: 0px; --tile-w: 160px; --name-gap: 12px; --name-w: 200px;
+  position: absolute; inset: 0; box-sizing: border-box; padding: var(--pad);
+  display: flex;
+}
+#tiles { position: relative; display: flex; gap: var(--gap); }
+/* Hidden from the tray, the hotkey (Ctrl+Alt+Shift+H) or the editor. */
+#stage { transition: opacity 250ms ease; }
+body.kv-hidden #stage { opacity: 0; }
+#stage.dir-column #tiles { flex-direction: column; }
+#stage.dir-grid #tiles { display: grid; grid-template-columns: repeat(var(--cols), var(--tile-w)); }
+#stage.ax-left { justify-content: flex-start; }
+#stage.ax-center { justify-content: center; }
+#stage.ax-right { justify-content: flex-end; }
+#stage.ay-top { align-items: flex-start; }
+#stage.ay-center { align-items: center; }
+#stage.ay-bottom { align-items: flex-end; }
+#stage.dir-row.ax-right #tiles { flex-direction: row-reverse; }
+#stage.is-anchored.dir-column.ay-bottom #tiles { flex-direction: column-reverse; }
+#stage.is-anchored.dir-grid.ax-right #tiles { direction: rtl; }
+#stage.is-anchored.dir-grid.ax-right .tile { direction: ltr; }
+
+/* Box placement: the page is a box that OBS moves and resizes. Room around the tiles for names, glows and
+   badges; overlay.js scales #tiles down (towards the chosen corner) when more people join than it fits. */
+#stage.is-box { padding: calc(var(--pad) + var(--bleed)); --ox: 0%; --oy: 0%; }
+#stage.is-box.ax-center { --ox: 50%; }
+#stage.is-box.ax-right { --ox: 100%; }
+#stage.is-box.ay-center { --oy: 50%; }
+#stage.is-box.ay-bottom { --oy: 100%; }
+#stage.is-box #tiles { flex: none; transform-origin: var(--ox) var(--oy); }
+
+/* ---------- tile ---------- */
+.tile {
+  position: relative; width: var(--size);
+  display: flex; flex-direction: column; align-items: center;
+  transition: opacity 160ms;
+}
+.tile.is-hidden { opacity: 0; }
+/* On its way out: no longer takes up room (overlay.js pins it where it was and fades it). */
+.tile.is-leaving { position: absolute; pointer-events: none; }
+/* The glow follows the talking colour, which a person can have of their own. */
+.tile { --glow-c: var(--c-glow, var(--talk)); }
+.box { position: relative; width: var(--size); height: var(--size); border-radius: var(--radius); }
+/* .pic is the picture: its light, shape and motion. Inside, one <img> per image the person can show, stacked;
+   changing state crossfades between them. */
+.pic {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden;
+  border-radius: var(--radius); transform-origin: 50% 100%;
+  transition: filter var(--fade) ease-out, opacity var(--fade) ease-out;
+}
+.pic img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  transform: translate(var(--mx, 0%), var(--my, 0%)) scale(var(--zoom, 1));
+  opacity: 0; visibility: hidden; transition: opacity var(--fade) ease-out, visibility 0s linear var(--fade);
+}
+.pic img.on { opacity: 1; visibility: visible; transition: opacity var(--fade) ease-out; }
+.pic img.contain { object-fit: contain; }
+.pic .letter {
+  position: absolute; inset: 0; display: grid; place-items: center; background: #4e5058; color: #fff;
+  font: 600 calc(var(--size) * 0.45)/1 var(--k-font);
+}
+.tile[data-state="talking"] .pic { filter: brightness(var(--act-b)) saturate(var(--act-s)); }
+.tile[data-state="idle"] .pic { opacity: var(--idle-op); filter: brightness(var(--idle-dim)) saturate(var(--idle-sat)); }
+.tile[data-state="muted"] .pic,
+.tile[data-state="deafened"] .pic { opacity: var(--idle-op); filter: brightness(var(--mute-dim)) grayscale(0.4); }
+.tile[data-state="offline"] .pic { opacity: 0.3; filter: grayscale(1); }
+
+/* "Pulsing glow": a still shadow whose opacity is all that changes. */
+.halo {
+  position: absolute; inset: 0; border-radius: var(--radius); pointer-events: none; opacity: 0;
+  transition: opacity var(--fade) ease-out;
+  box-shadow: 0 0 calc(var(--size) * 0.2 * var(--glow)) calc(var(--size) * 0.05 * var(--glow)) var(--glow-c);
+}
+
+.ph {
+  position: absolute; inset: 0; display: none; place-items: center;
+  border-radius: var(--radius);
+  font: 700 calc(var(--size) * 0.12)/1 var(--k-font-mono); letter-spacing: 0.08em;
+  color: var(--k-cream);
+}
+.tile[data-state="offline"] .ph { display: grid; }
+
+.mute {
+  position: absolute; top: calc(var(--size) * -0.06); right: calc(var(--size) * -0.06);
+  width: calc(var(--size) * 0.24); height: calc(var(--size) * 0.24);
+  display: none; place-items: center; background: var(--c-accent, var(--k-live)); color: var(--k-cream);
+}
+.mute svg { width: 66%; height: 66%; }
+.tile[data-state="muted"] .mute,
+.tile[data-state="deafened"] .mute { display: grid; }
+#stage.no-mute-icon .mute { display: none !important; }
+
+.role {
+  position: absolute; top: calc(var(--size) * -0.07); left: calc(var(--size) * -0.05);
+  max-width: calc(var(--size) * 0.9); padding: 3px 8px; box-sizing: border-box;
+  font: 700 calc(var(--name-size) * 0.7)/1.2 var(--k-font-mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: var(--role-bg, var(--k-lamp)); color: var(--k-ink);
+}
+.role:empty, #stage.no-roles .role { display: none; }
+
+.name {
+  margin-top: calc(var(--frame-w) + 10px); max-width: calc(var(--size) + 40px); padding: 4px 12px;
+  box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: var(--name-size); line-height: 1.25; text-align: center;
+}
+#stage.no-names .name { display: none; }
+#stage.has-font .name { font-family: var(--name-font), var(--k-font); }
+#stage.has-weight .name { font-weight: var(--name-weight); }
+
+/* Name beside the image. The name column has a fixed width, so nothing moves when a name gets bold. */
+#stage.names-side .tile { width: var(--tile-w); flex-direction: row; gap: var(--name-gap); }
+#stage.names-left .tile { flex-direction: row-reverse; }
+#stage.names-side .box { flex: none; }
+#stage.names-side .name { margin: 0; max-width: var(--name-w); text-align: left; }
+#stage.names-left .name { text-align: right; }
+
+/* ---------- talking animations (transform only, cheap in OBS) ---------- */
+.tile[data-state="talking"].anim-bounce .pic { animation: kv-bounce calc(0.5s / var(--spd)) infinite; }
+.tile[data-state="talking"].anim-shake .pic { animation: kv-shake calc(0.35s / var(--spd)) infinite; }
+.tile[data-state="talking"].anim-pulse .pic { animation: kv-pulse calc(0.7s / var(--spd)) infinite; }
+.tile[data-state="talking"].anim-breathe .pic { animation: vt-breathe calc(2.6s / var(--spd)) ease-in-out infinite; }
+.tile[data-state="talking"].anim-float .pic { animation: vt-float calc(2.2s / var(--spd)) ease-in-out infinite; }
+.tile[data-state="talking"].anim-glow .halo { animation: vt-glow calc(1.6s / var(--spd)) ease-in-out infinite; }
+@keyframes kv-bounce { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(calc(-7% * var(--a))); } }
+@keyframes kv-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(calc(-3deg * var(--a))); } 75% { transform: rotate(calc(3deg * var(--a))); } }
+@keyframes kv-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(calc(1 + 0.05 * var(--a))); } }
+@keyframes vt-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(calc(1 + 0.035 * var(--a))); } }
+@keyframes vt-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(calc(-4% * var(--a))); } }
+@keyframes vt-glow { 0%, 100% { opacity: calc(1 - 0.7 * min(var(--a), 1.4)); } 50% { opacity: 1; } }
+
+/* ---------- theme: Compact list ----------
+ * Discord's voice list: small avatar, plain name, nothing behind them. The ring and glow are a static layer
+ * (::after) that only fades, and the motion moves the avatar together with its ring. */
+.theme-compact { --ring: calc(max(2px, var(--size) * 0.05) * var(--rw)); }
+.theme-compact .tile { --talk-name: var(--c-name-talk, var(--talk)); }
+@supports (color: color-mix(in srgb, red, blue)) {
+  .theme-compact .tile { --talk-name: var(--c-name-talk, color-mix(in srgb, var(--talk) 55%, white)); }
+}
+.theme-compact .box { background: var(--c-box, transparent); }
+.theme-compact.has-frame .box { box-shadow: 0 0 0 var(--ring) var(--c-frame, rgba(255, 255, 255, 0.25)); }
+.theme-compact .tile[data-state="talking"] .pic { filter: brightness(calc(1.06 * var(--act-b))) saturate(calc(1.12 * var(--act-s))); }
+.theme-compact .halo { display: none; }
+.theme-compact .box::after {
+  content: ""; position: absolute; inset: 0; border-radius: var(--radius); pointer-events: none;
+  opacity: 0; transition: opacity var(--fade) ease-out;
+  box-shadow: 0 0 0 var(--ring) var(--talk), 0 0 calc(var(--size) * 0.28 * var(--glow)) calc(var(--size) * 0.04 * var(--glow)) var(--glow-c);
+}
+.theme-compact.no-glow .box::after { box-shadow: 0 0 0 var(--ring) var(--talk); }
+.theme-compact .tile[data-state="talking"] .box::after { opacity: 1; }
+.theme-compact .name {
+  padding: 2px 0; font-family: var(--k-font); font-weight: 400; color: var(--c-name, #a3a6ad);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75); transition: color var(--fade) ease-out;
+}
+/* A background or outline chosen in the theme colours needs room around the text. */
+.theme-compact.has-name-box .name {
+  padding: 2px 10px; border-radius: 999px; background: var(--c-name-bg, transparent);
+  box-shadow: inset 0 0 0 1px var(--c-name-border, transparent);
+}
+.theme-compact .tile[data-state="talking"] .name { color: var(--talk-name); font-weight: 600; }
+.theme-compact .tile[data-state="offline"] .name { opacity: 0.6; }
+.theme-compact .ph { font-size: calc(var(--size) * 0.16); letter-spacing: 0; }
+.theme-compact .role { z-index: 1; border-radius: 4px; }
+.theme-compact .mute {
+  top: auto; bottom: calc(var(--size) * -0.06); width: max(16px, calc(var(--size) * 0.36)); height: max(16px, calc(var(--size) * 0.36));
+  z-index: 1; border-radius: 50%; background: #1e1f22; color: var(--c-accent, #f23f43);
+}
+.theme-compact .tile[data-state="talking"]:not(.anim-none) .pic { animation: none; }
+.theme-compact .tile[data-state="talking"].anim-pulse .box { animation: vt-pulse calc(1.3s / var(--spd)) ease-in-out infinite; }
+.theme-compact .tile[data-state="talking"].anim-bounce .box { animation: vt-bounce calc(0.9s / var(--spd)) ease-in-out infinite; }
+.theme-compact .tile[data-state="talking"].anim-shake .box { animation: vt-shake calc(0.5s / var(--spd)) ease-in-out infinite; }
+.theme-compact .tile[data-state="talking"].anim-breathe .box { animation: vt-breathe calc(2.6s / var(--spd)) ease-in-out infinite; }
+.theme-compact .tile[data-state="talking"].anim-float .box { animation: vt-float calc(2.2s / var(--spd)) ease-in-out infinite; }
+.theme-compact .tile[data-state="talking"].anim-glow .box::after { animation: vt-glow calc(1.6s / var(--spd)) ease-in-out infinite; }
+@keyframes vt-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(calc(1 + 0.05 * var(--a))); } }
+@keyframes vt-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(calc(-5% * var(--a))); } }
+@keyframes vt-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(calc(-2deg * var(--a))); } 75% { transform: rotate(calc(2deg * var(--a))); } }
+
+/* ---------- theme: Pixel café ---------- */
+.theme-pixel-cafe { --frame-color: var(--c-frame, var(--k-cream)); }
+.theme-pixel-cafe .tile[data-state="talking"] { --frame-color: var(--talk); }
+.theme-pixel-cafe.has-frame .box {
+  background: var(--c-box, var(--k-night-2));
+  box-shadow:
+    0 calc(-1 * var(--frame-w)) 0 0 var(--frame-color),
+    0 var(--frame-w) 0 0 var(--frame-color),
+    calc(-1 * var(--frame-w)) 0 0 0 var(--frame-color),
+    var(--frame-w) 0 0 0 var(--frame-color),
+    12px 12px 0 var(--frame-w) rgba(0, 0, 0, 0.5);
+}
+.theme-pixel-cafe.has-frame.no-glow .tile[data-state="talking"] { --frame-color: var(--c-frame, var(--k-cream)); }
+.theme-pixel-cafe .tile[data-state="offline"] .box { background: var(--c-box, rgba(36, 34, 63, 0.75)); }
+.theme-pixel-cafe .tile[data-state="talking"].anim-bounce .pic { animation-timing-function: steps(3); }
+.theme-pixel-cafe .name {
+  --nb: var(--c-name-border, var(--k-cream));
+  font-family: var(--k-font-mono); font-weight: 700; color: var(--c-name, var(--k-cream)); background: var(--c-name-bg, var(--k-night-2));
+  box-shadow: 0 -4px 0 0 var(--nb), 0 4px 0 0 var(--nb), -4px 0 0 0 var(--nb), 4px 0 0 0 var(--nb),
+    8px 8px 0 4px rgba(0, 0, 0, 0.5);
+}
+.theme-pixel-cafe .tile[data-state="talking"] .name { color: var(--c-name-talk, var(--talk)); }
+.theme-pixel-cafe .tile[data-state="offline"] .name { color: var(--k-muted); }
+.theme-pixel-cafe .role { box-shadow: 4px 4px 0 0 var(--k-ink); }
+.theme-pixel-cafe .mute { box-shadow: 0 0 0 3px var(--k-cream), 5px 5px 0 3px rgba(0, 0, 0, 0.5); }
+
+/* ---------- theme: Clean ---------- */
+.theme-clean { --frame-color: var(--c-frame, rgba(255, 255, 255, 0.9)); }
+.theme-clean .box { background: var(--c-box, transparent); }
+.theme-clean.has-frame .box { box-shadow: 0 0 0 var(--frame-w) var(--frame-color), 0 8px 24px rgba(0, 0, 0, 0.35); }
+.theme-clean .box { transition: box-shadow var(--fade) ease-out; }
+.theme-clean .tile[data-state="talking"] .box { box-shadow: 0 0 0 var(--frame-w) var(--talk), 0 0 calc(28px * var(--glow)) calc(6px * var(--glow)) var(--glow-c); }
+.theme-clean.no-glow .tile[data-state="talking"] .box { box-shadow: 0 0 0 var(--frame-w) var(--talk); }
+.theme-clean:not(.has-frame) .tile[data-state="talking"] .box { box-shadow: 0 0 calc(28px * var(--glow)) calc(6px * var(--glow)) var(--glow-c); }
+.theme-clean.no-glow:not(.has-frame) .tile[data-state="talking"] .box { box-shadow: none; }
+.theme-clean .tile[data-state="offline"] .box { background: var(--c-box, rgba(255, 255, 255, 0.18)); }
+.theme-clean .name {
+  font-family: var(--k-font); font-weight: 600; color: var(--c-name, #fff); background: var(--c-name-bg, rgba(0, 0, 0, 0.55)); border-radius: 999px;
+  box-shadow: inset 0 0 0 2px var(--c-name-border, transparent);
+}
+.theme-clean .tile[data-state="talking"] .name { color: var(--c-name-talk, var(--c-name, #fff)); }
+.theme-clean .role { border-radius: 6px; }
+.theme-clean .mute { border-radius: 50%; box-shadow: 0 0 0 3px #fff; }
+
+/* shared by the extra themes: badges above the pseudo-element layers */
+.theme-neon .mute, .theme-neon .role, .theme-comic .mute, .theme-comic .role, .theme-glass .mute, .theme-glass .role { z-index: 3; }
+
+/* ---------- theme: Neón ----------
+ * Thin talkColor border (::before, dim when silent, full when talking) + glow layer (::after) whose opacity
+ * is the only thing that animates. The blurred shadow itself is static, so OBS composites it once. */
+.theme-neon {
+  --neon-font: "Bahnschrift", "Segoe UI", Arial, sans-serif;
+  --neon-bg: var(--c-box, rgba(7, 9, 22, 0.78)); --neon-name-bg: var(--c-name-bg, rgba(7, 9, 22, 0.78));
+  --neon-text: var(--c-name, #e9f7ff); --neon-alt: var(--c-accent, #ff3df0); --neon-line: var(--c-name-border, rgba(233, 247, 255, 0.35));
+  --neon-w: max(calc(2px * var(--rw)), calc(var(--frame-w) * 0.45));
+}
+.theme-neon .box::before, .theme-neon .box::after {
+  content: ""; position: absolute; inset: 0; border-radius: var(--radius); pointer-events: none;
+}
+.theme-neon .box::before { z-index: 2; box-shadow: inset 0 0 0 var(--neon-w) var(--c-frame, var(--talk)); opacity: 0.45; transition: opacity 160ms; }
+.theme-neon .box::after {
+  z-index: 1; opacity: 0; transition: opacity 180ms;
+  box-shadow: 0 0 calc(var(--size) * 0.1 * var(--glow)) calc(var(--size) * 0.02 * var(--glow)) var(--glow-c), inset 0 0 calc(var(--size) * 0.08 * var(--glow)) var(--glow-c);
+}
+.theme-neon.has-frame .box { background: var(--neon-bg); }
+.theme-neon:not(.has-frame) .box::before { display: none; }
+.theme-neon .tile[data-state="talking"] .box::before { opacity: 1; box-shadow: inset 0 0 0 var(--neon-w) var(--talk); }
+.theme-neon .tile[data-state="talking"] .box::after { opacity: 1; animation: kv-neon calc(1.1s / var(--spd)) ease-in-out infinite; }
+.theme-neon .halo { display: none; }
+.theme-neon.no-glow .box::after { display: none; }
+.theme-neon .tile[data-state="muted"] .box::before, .theme-neon .tile[data-state="deafened"] .box::before { opacity: 0.25; }
+/* Opaque enough to stay dark on bright scenes; "offline" reads from the dim border and grey text. */
+.theme-neon .tile[data-state="offline"] .box { background: var(--c-box, rgba(7, 9, 22, 0.72)); }
+.theme-neon .tile[data-state="offline"] .box::before { opacity: 0.2; }
+.theme-neon .ph { font-family: var(--neon-font); font-weight: 600; letter-spacing: 0.22em; color: rgba(233, 247, 255, 0.75); text-transform: uppercase; }
+.theme-neon .name {
+  margin-top: calc(var(--neon-w) + 12px); padding: 3px 14px;
+  font-family: var(--neon-font); font-weight: 600; text-transform: uppercase; letter-spacing: 0.14em;
+  color: var(--neon-text); background: var(--neon-name-bg); border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--neon-line), inset 3px 0 0 0 var(--neon-alt);
+  transition: color 160ms;
+}
+.theme-neon .tile[data-state="talking"] .name {
+  color: var(--c-name-talk, var(--talk)); text-shadow: 0 0 8px var(--glow-c);
+  box-shadow: inset 0 0 0 1px var(--talk), inset 3px 0 0 0 var(--talk);
+}
+/* "Name stripe" off: keep only the thin outline around the name. */
+.theme-neon.no-name-stripe .name { box-shadow: inset 0 0 0 1px var(--neon-line); }
+.theme-neon.no-name-stripe .tile[data-state="talking"] .name { box-shadow: inset 0 0 0 1px var(--talk); }
+.theme-neon .tile[data-state="offline"] .name { color: rgba(233, 247, 255, 0.55); }
+.theme-neon .role {
+  font-family: var(--neon-font); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
+  clip-path: polygon(0 0, 100% 0, 100% 70%, calc(100% - 7px) 100%, 0 100%);
+}
+.theme-neon .mute {
+  border-radius: 6px; background: #0a0b1a; color: var(--neon-alt);
+  box-shadow: inset 0 0 0 2px var(--neon-alt), 0 0 10px 1px var(--neon-alt);
+}
+@keyframes kv-neon { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ---------- theme: Cómic / sticker ----------
+ * Photos/avatars: thick white outline on the box. Custom images (.has-asset, maybe transparent cut-outs):
+ * the outline is a drop-shadow stack on the image, so it follows the PNG alpha. Tilt alternates per tile. */
+.theme-comic {
+  --comic-font: "Segoe UI Black", "Arial Black", "Segoe UI", Arial, sans-serif;
+  --comic-ink: #121018; --cw: max(3px, calc(var(--frame-w) * 1.1)); --cs: max(4px, calc(var(--frame-w) * 1.4));
+  --oc: var(--c-frame, #fff); --comic-name-line: var(--c-name-border, var(--comic-ink));
+}
+.theme-comic .tile { --tilt: -3deg; --st: brightness(1); }
+.theme-comic .tile:nth-child(even) { --tilt: 2.5deg; }
+.theme-comic .box { transform: rotate(var(--tilt)); transition: transform 140ms cubic-bezier(0.3, 1.6, 0.5, 1); }
+.theme-comic .tile[data-state="talking"] .box { transform: rotate(0deg) scale(1.07); }
+.theme-comic .tile[data-state="talking"] { --oc: var(--talk); }
+.theme-comic.no-glow .tile[data-state="talking"] { --oc: var(--c-frame, #fff); }
+.theme-comic.has-frame .tile:not(.has-asset) .box { background: var(--c-box, #fff); box-shadow: 0 0 0 var(--cw) var(--oc), var(--cs) var(--cs) 0 var(--cw) var(--comic-ink); }
+.theme-comic:not(.has-frame) .tile:not(.has-asset) .box { box-shadow: var(--cs) var(--cs) 0 0 var(--comic-ink); }
+.theme-comic .tile[data-state="talking"] { --st: brightness(var(--act-b)) saturate(var(--act-s)); }
+.theme-comic .tile[data-state="idle"] { --st: brightness(var(--idle-dim)) saturate(var(--idle-sat)); }
+.theme-comic .tile[data-state="muted"], .theme-comic .tile[data-state="deafened"] { --st: brightness(var(--mute-dim)) grayscale(0.4); }
+.theme-comic .tile[data-state="offline"] { --st: grayscale(1); }
+/* The outline goes around the picture, so a cut-out can't be clipped to the box; it has no square glow either. */
+.theme-comic .tile.has-asset .halo { display: none; }
+.theme-comic.has-frame .tile.has-asset .pic {
+  filter: var(--st) drop-shadow(var(--cw) 0 0 var(--oc)) drop-shadow(calc(-1 * var(--cw)) 0 0 var(--oc))
+    drop-shadow(0 var(--cw) 0 var(--oc)) drop-shadow(0 calc(-1 * var(--cw)) 0 var(--oc))
+    drop-shadow(var(--cs) var(--cs) 0 var(--comic-ink));
+}
+.theme-comic:not(.has-frame) .tile.has-asset .pic { filter: var(--st) drop-shadow(var(--cs) var(--cs) 0 var(--comic-ink)); }
+.theme-comic .tile[data-state="offline"]:not(.has-asset) .box { background: var(--c-box, #ece6d6); }
+.theme-comic .ph { font-family: var(--comic-font); font-weight: 900; color: var(--comic-ink); letter-spacing: 0.04em; }
+.theme-comic .tile.has-asset[data-state="offline"] .ph { color: #fff; text-shadow: 2px 2px 0 var(--comic-ink), -1px -1px 0 var(--comic-ink); }
+.theme-comic .name {
+  position: relative; margin-top: calc(var(--cw) + var(--cs) + 12px); padding: 4px 14px;
+  font-family: var(--comic-font); font-weight: 900; color: var(--c-name, var(--comic-ink)); background: var(--c-name-bg, #fff); border-radius: 14px;
+  box-shadow: 0 0 0 3px var(--comic-name-line), 4px 4px 0 3px var(--comic-ink);
+  transform: rotate(calc(var(--tilt) * -0.6)); transition: transform 140ms;
+  /* Keep the sticker silhouette without letting long aliases escape its label. */
+  overflow: hidden; text-overflow: ellipsis;
+}
+.theme-comic .tile[data-state="talking"] .name { box-shadow: 0 0 0 3px var(--comic-name-line), 4px 4px 0 3px var(--talk); transform: rotate(0deg) scale(1.06); }
+.theme-comic.no-glow .tile[data-state="talking"] .name { box-shadow: 0 0 0 3px var(--comic-name-line), 4px 4px 0 3px var(--comic-ink); }
+.theme-comic .tile[data-state="talking"] .name { color: var(--c-name-talk, var(--c-name, var(--comic-ink))); }
+.theme-comic .tile[data-state="offline"] .name { color: #6b6578; }
+.theme-comic .role {
+  font-family: var(--comic-font); font-weight: 900; color: var(--comic-ink);
+  transform: rotate(-7deg); box-shadow: 0 0 0 2px var(--comic-ink), 3px 3px 0 2px var(--comic-ink);
+}
+.theme-comic .mute { border-radius: 50%; background: var(--c-accent, #ff3b4f); color: #fff; box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--comic-ink), 4px 4px 0 6px var(--comic-ink); }
+/* exaggerated but cheap: squash & stretch, transform only */
+.theme-comic .tile[data-state="talking"].anim-bounce .pic { animation: kv-comic-bounce calc(0.46s / var(--spd)) infinite; }
+@keyframes kv-comic-bounce {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  15% { transform: translateY(0) scale(calc(1 + 0.08 * var(--a)), calc(1 - 0.08 * var(--a))); }
+  45% { transform: translateY(calc(-12% * var(--a))) scale(calc(1 - 0.05 * var(--a)), calc(1 + 0.07 * var(--a))); }
+  75% { transform: translateY(0) scale(calc(1 + 0.04 * var(--a)), calc(1 - 0.04 * var(--a))); }
+}
+
+/* Side names: leave room for the frame and hard shadow (taken from the name's own column), and don't grow into it. */
+#stage.theme-comic.names-side .name { max-width: calc(var(--name-w) - var(--cw) - var(--cs)); }
+#stage.theme-comic.names-right .name { margin-left: calc(var(--cw) + var(--cs)); }
+#stage.theme-comic.names-left .name { margin-right: calc(var(--cw) + var(--cs)); }
+.theme-comic.names-side .tile[data-state="talking"] .box, .theme-comic.names-side .tile[data-state="talking"] .name { transform: rotate(0deg); }
+
+/* ---------- theme: Glass / moderno ----------
+ * Frosted look from the fill itself (OBS sources are transparent, backdrop-filter would have nothing to blur):
+ * light gradient + 1px light border + inner top highlight. Talking = soft talkColor ring (::after opacity) + lift. */
+.theme-glass {
+  --glass-font: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", Arial, sans-serif;
+  --g-radius: var(--radius); --gi: 0px;
+}
+.theme-glass.shape-square { --g-radius: calc(var(--size) * 0.07); }
+.theme-glass.has-frame { --gi: calc(var(--size) * 0.055); }
+.theme-glass .box { border-radius: var(--g-radius); transition: transform 200ms ease-out; }
+.theme-glass .pic { inset: var(--gi); width: calc(100% - 2 * var(--gi)); height: calc(100% - 2 * var(--gi)); border-radius: max(0px, calc(var(--g-radius) - var(--gi))); }
+.theme-glass.shape-circle .pic { border-radius: 50%; }
+.theme-glass .ph { border-radius: var(--g-radius); }
+.theme-glass.has-frame .box {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 45%, rgba(190, 205, 255, 0.1) 100%), var(--c-box, rgba(18, 22, 40, 0.36));
+  box-shadow: inset 0 0 0 1px var(--c-frame, rgba(255, 255, 255, 0.55)), inset 0 1px 0 1px rgba(255, 255, 255, 0.5), 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.theme-glass .box::after {
+  content: ""; position: absolute; inset: 0; z-index: 2; border-radius: var(--g-radius); pointer-events: none;
+  opacity: 0; transition: opacity var(--fade);
+  box-shadow: 0 0 0 calc(2px * var(--rw)) var(--talk), 0 0 calc(var(--size) * 0.12 * var(--glow)) calc(var(--size) * 0.015 * var(--glow)) var(--glow-c);
+}
+.theme-glass.no-glow .box::after { box-shadow: 0 0 0 calc(2px * var(--rw)) var(--talk); }
+.theme-glass.no-glow:not(.has-frame) .box::after { display: none; }
+.theme-glass .tile[data-state="talking"] .box { transform: translateY(-4%); }
+.theme-glass .tile[data-state="talking"] .box::after { opacity: 1; }
+.theme-glass.has-frame .tile[data-state="offline"] .box { background: linear-gradient(160deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)), var(--c-box, rgba(18, 22, 40, 0.55)); }
+.theme-glass .ph { font-family: var(--glass-font); font-weight: 600; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.85); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+.theme-glass .name {
+  margin-top: 12px; padding: 4px 16px; border-radius: 999px;
+  font-family: var(--glass-font); font-weight: 600; color: var(--c-name, #fff); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.08)), var(--c-name-bg, rgba(16, 20, 36, 0.64));
+  box-shadow: inset 0 0 0 1px var(--c-name-border, rgba(255, 255, 255, 0.45)), 0 4px 14px rgba(0, 0, 0, 0.25);
+  transition: transform 200ms ease-out;
+}
+.theme-glass .tile[data-state="talking"] .name { transform: translateY(-20%); box-shadow: inset 0 0 0 1px var(--talk), 0 0 0 1px var(--talk), 0 4px 14px rgba(0, 0, 0, 0.25); }
+.theme-glass .tile[data-state="talking"] .name { color: var(--c-name-talk, var(--c-name, #fff)); }
+.theme-glass .tile[data-state="offline"] .name { color: rgba(255, 255, 255, 0.78); }
+.theme-glass .role { font-family: var(--glass-font); font-weight: 700; border-radius: 999px; padding: 3px 10px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5), 0 2px 8px rgba(0, 0, 0, 0.25); }
+.theme-glass .mute { border-radius: 50%; background: var(--c-accent, rgba(255, 70, 90, 0.92)); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.7), 0 0 0 2px rgba(255, 255, 255, 0.35), 0 4px 12px rgba(0, 0, 0, 0.3); }
+
+/* "None" keeps static state cues but disables the extra theme motion too. */
+.theme-neon .tile.anim-none .box::after { animation: none; }
+.theme-comic .tile.anim-none .box { transform: rotate(var(--tilt)); transition: none; }
+.theme-comic .tile.anim-none .name { transform: rotate(calc(var(--tilt) * -0.6)); transition: none; }
+.theme-glass .tile.anim-none .box, .theme-glass .tile.anim-none .name { transform: none; transition: none; }
+
+#debug {
+  position: fixed; left: 8px; bottom: 8px; padding: 6px 10px;
+  font: 14px/1.3 var(--k-font-mono); color: var(--k-cream); background: rgba(16, 15, 28, 0.85);
+}
+
+/*
+ * No prefers-reduced-motion rule on purpose: OBS reports the streaming PC's Windows setting
+ * ("Animation effects" off, "Adjust for best performance"), not the stream viewers' preference, so honouring it
+ * silently switched every animation off. "Talking animation: None" is the explicit way to turn motion off.
+ */
